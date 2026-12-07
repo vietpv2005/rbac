@@ -1,0 +1,21 @@
+# Environment variables
+.env
+.env.*
+
+# Dependencies
+node_modules/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Postman
+postman/
+*.postman_collection.json
+*.postman_environment.json
+
+# Postman local files
+.postman/
