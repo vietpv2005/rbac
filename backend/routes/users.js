@@ -293,7 +293,7 @@ router.patch(
 
         const details = notAllowedFields(bo, ["fullName", "status", "email", "phone"]);
 
-        if (bo.status !== undifined && !["active", "locked"].includes(bo.status)){
+        if (bo.status !== undefined && !["active", "locked"].includes(bo.status)){
             details.push(
                 detail(
                     "status",
@@ -314,7 +314,7 @@ router.patch(
         }
 
         if (
-            body.status === "locked" &&
+            bo.status === "locked" &&
             String(user._id) === String(req.user._id)
         ) {
             return fail(
@@ -326,7 +326,7 @@ router.patch(
         }
 
         if (
-            body.status === "locked" &&
+            bo.status === "locked" &&
             user.status !== "locked" &&
             await isLastSuperAdmin(user)
         ) {
@@ -338,7 +338,7 @@ router.patch(
             );
         }
 
-        if (body.email !== undefined) {
+        if (bo.email !== undefined) {
             const email = String(body.email).trim().toLowerCase();
 
             const existingUser = await User.findOne({
@@ -359,8 +359,8 @@ router.patch(
         }
 
         for (const key of ["fullName", "phone", "status"]) {
-            if (key in body) {
-                user[key] = body[key];
+            if (key in bo) {
+                user[key] = bo[key];
             }
         }
 
@@ -378,7 +378,7 @@ router.delete(
     async (req, res) => {
         // Sẽ triển khai ở mục 2.6
         const user = req.target;
-        if (String(user_.id) === String(req.user._id)){
+        if (String(user._id) === String(req.user._id)){
             return fail(
                 res,
                 403,
@@ -420,63 +420,32 @@ router.put(
     requirePermission("roles:assign"),
     loadUser,
     async (req, res) => {
-        // Sẽ bổ sung loadRole và logic ở mục 2.7
-        const bo = req.body || {};
         const user = req.target;
+        const { roleId } = req.params;
 
-        const details = notAllowedFields(bo, ["roleIds"]);
-
-         if (!Array.isArray(body.roleIds)) {
-            details.push(
-                detail(
-                    "roleIds",
-                    "INVALID_TYPE",
-                    "roleIds phải là một mảng."
-                )
-            );
-        } else {
-             body.roleIds.forEach((id, index) => {
-                if (!isObjectId(id)) {
-                    details.push(
-                        detail(
-                            `roleIds.${index}`,
-                            "INVALID_ID",
-                            "Role ID không hợp lệ."
-                        )
-                    );
-                }
-            });
-        }
-
-         if (details.length) {
+        // 1. Kiểm tra roleId hợp lệ và tồn tại -> 404 ROLE_NOT_FOUND
+        if (!isObjectId(roleId)) {
             return fail(
                 res,
-                400,
-                "VALIDATION_ERROR",
-                "Dữ liệu đầu vào không hợp lệ.",
-                details
-            );
-        }
-
-        const roleIds = [...new Set(body.roleIds)];
-
-         const roles = await Role.find({
-            _id: { $in: roleIds }
-        });
-
-        if (roles.length !== roleIds.length) {
-            return fail(
-                res,
-                400,
+                404,
                 "ROLE_NOT_FOUND",
-                "Có role không tồn tại trong roleIds."
+                "Vai trò không tồn tại."
             );
         }
 
-        const assignedPermissions = roles.flatMap(role => role.permissions);
+        const role = await Role.findById(roleId);
+        if (!role) {
+            return fail(
+                res,
+                404,
+                "ROLE_NOT_FOUND",
+                "Vai trò không tồn tại."
+            );
+        }
 
+        // 2. Kiểm tra leo thang đặc quyền -> 403 PRIVILEGE_ESCALATION
         const missing = missingPermissions(
-            assignedPermissions,
+            role.permissions,
             req.permissions
         );
 
@@ -489,25 +458,14 @@ router.put(
             );
         }
 
-        const keepsSuperAdmin = roles.some(
-            role => role.code === "super-admin"
+        // 3. Gán vai trò (Idempotent: chỉ thêm nếu user chưa có role này)
+        await User.updateOne(
+            { _id: user._id },
+            { $addToSet: { roles: role._id } }
         );
 
-        if (await isLastSuperAdmin(user) && !keepsSuperAdmin) {
-            return fail(
-                res,
-                409,
-                "LAST_SUPER_ADMIN",
-                "Không thể gỡ role super-admin cuối cùng."
-            );
-        }
-
-        user.roles = roles.map(role => role._id);
-
-        await user.save();
-        await user.populate("roles");
-
-        return res.json(userView(user));
+        // 4. Trả về 204 No Content
+        return res.status(204).send();
 
     }
 );
@@ -518,23 +476,57 @@ router.delete(
     requirePermission("roles:assign"),
     loadUser,
     async (req, res) => {
-        // Sẽ bổ sung loadRole và logic ở mục 2.7
         const user = req.target;
-        const role = req.targetRole;
+        const { roleId } = req.params;
 
-        const hasRole = user.roles.some(
-            r => String(r._id) === String(role._id)
-        );
-
-        if (!hasRole) {
+        // 1. Kiểm tra roleId hợp lệ và tồn tại -> 404 ROLE_NOT_FOUND
+        if (!isObjectId(roleId)) {
             return fail(
                 res,
-                409,
-                "ROLE_NOT_ASSIGNED",
-                "Người dùng không được gán role này."
+                404,
+                "ROLE_NOT_FOUND",
+                "Vai trò không tồn tại."
             );
         }
 
+        const role = await Role.findById(roleId);
+        if (!role) {
+            return fail(
+                res,
+                404,
+                "ROLE_NOT_FOUND",
+                "Vai trò không tồn tại."
+            );
+        }
+
+        // 2. Không cho phép tự gỡ role của chính mình -> 403 SELF_ACTION_FORBIDDEN
+        // (Sửa req.user?._id thành req.userId nếu middleware auth của bạn lưu tên khác)
+        const currentUserId = req.user?._id || req.userId;
+        if (currentUserId && String(user._id) === String(currentUserId)) {
+            return fail(
+                res,
+                403,
+                "SELF_ACTION_FORBIDDEN",
+                "Không thể tự gỡ vai trò của chính mình."
+            );
+        }
+
+        // 3. Không cho phép gỡ role có quyền vượt quá quyền của mình -> 403 PRIVILEGE_ESCALATION
+        const missing = missingPermissions(
+            role.permissions,
+            req.permissions
+        );
+
+        if (missing.length) {
+            return fail(
+                res,
+                403,
+                "PRIVILEGE_ESCALATION",
+                "Bạn không thể gỡ role chứa quyền vượt quá quyền của mình."
+            );
+        }
+
+        // 4. Không thể gỡ role super-admin cuối cùng -> 409 LAST_SUPER_ADMIN
         if (
             role.code === "super-admin" &&
             await isLastSuperAdmin(user)
@@ -547,14 +539,14 @@ router.delete(
             );
         }
 
-        user.roles = user.roles
-            .filter(r => String(r._id) !== String(role._id))
-            .map(r => r._id);
+        // 5. Gỡ vai trò bằng $pull (Idempotent: kể cả user chưa có role đó cũng không báo lỗi)
+        await User.updateOne(
+            { _id: user._id },
+            { $pull: { roles: role._id } }
+        );
 
-        await user.save();
-        await user.populate("roles");
-
-        return res.json(userView(user));
+        // 6. Trả về 204 No Content (không có body)
+        return res.status(204).send();
     }
 );
 

@@ -94,16 +94,31 @@ router.get(
     "/",
     requirePermission("roles:read"),
     async (req, res) => {
+        const details = [];
 
-        // 1. Lấy thông tin phân trang
-        const paging = parsePaging(req.query);
+        // 1. Lấy thông tin phân trang (truyền mảng details)
+        const paging = parsePaging(req.query, details);
 
-        // 2. Lấy thông tin sắp xếp
-        const sorting = parseSort(
-            req.query.sort,
-            ["name", "code", "createdAt"],
-            "name"
-        );
+        // 2. Lấy thông tin sắp xếp (chỉ gọi parseSort khi client có truyền ?sort=...)
+        const sorting = req.query.sort !== undefined
+            ? parseSort(req.query.sort, ["name", "code", "createdAt"], details)
+            : { name: 1 };
+
+        // Nếu client không truyền hoặc truyền ?sort= rỗng thì mặc định sort theo name tăng dần
+        if (Object.keys(sorting).length === 0) {
+            sorting.name = 1;
+        }
+
+        // Nếu page, limit hoặc sort không hợp lệ thì trả về 400
+        if (details.length) {
+            return fail(
+                res,
+                400,
+                "VALIDATION_ERROR",
+                "Tham số truy vấn không hợp lệ.",
+                details
+            );
+        }
 
         // 3. Lấy từ khóa tìm kiếm
         const q = String(req.query.q || "").trim();
@@ -120,14 +135,16 @@ router.get(
             ];
         }
 
-        // 5. Lấy danh sách role và tổng số role
+        // 5. Tính skip và lấy danh sách role + tổng số role
+        const skip = (paging.page - 1) * paging.limit;
+
         const [roles, totalItems] = await Promise.all([
             Role.find(filter)
                 .sort({
                     ...sorting,
                     _id: 1
                 })
-                .skip(paging.skip)
+                .skip(skip)
                 .limit(paging.limit),
 
             Role.countDocuments(filter)
